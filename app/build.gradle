@@ -10,8 +10,8 @@ android {
         applicationId 'dev.workspace.qwen.asr'
         minSdk 33
         targetSdk 36
-        versionCode 5
-        versionName '0.2.2'
+        versionCode 6
+        versionName '0.3.0'
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
     }
     compileOptions {
@@ -50,6 +50,7 @@ android {
         jniLibs {
             useLegacyPackaging = true
             keepDebugSymbols += ['**/*.so']
+            excludes += ['lib/armeabi-v7a/**', 'lib/x86/**', 'lib/x86_64/**']
         }
     }
 }
@@ -63,6 +64,8 @@ dependencies {
     implementation 'com.google.mlkit:translate:17.0.3'
     implementation 'com.google.mlkit:language-id:17.0.6'
     implementation 'com.squareup.okhttp3:okhttp:4.12.0'
+    cpuImplementation 'com.microsoft.onnxruntime:onnxruntime-android:1.29.0'
+    snapdragonImplementation 'com.microsoft.onnxruntime:onnxruntime-android-qnn:1.29.0'
     testImplementation 'junit:junit:4.13.2'
     testImplementation 'org.json:json:20250107'
     androidTestImplementation 'androidx.test:runner:1.6.2'

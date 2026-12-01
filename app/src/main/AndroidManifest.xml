@@ -21,7 +21,7 @@
         <service android:name=".DictationService" android:exported="false"
             android:foregroundServiceType="specialUse|mediaProjection|microphone">
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="User-started local transcription service for Kikoeta" />
+                android:value="User-started local transcription and caption service" />
         </service>
     </application>
 </manifest>

@@ -7,10 +7,10 @@ import java.util.ArrayList;
 import java.util.List;
 
 record AccessPolicy(int port, InetAddress lan, Mode mode, List<Prefix> allowed,
-                    boolean kikoeta, boolean openai, boolean dashscope, String dashAlias) {
+                    boolean openai, boolean dashscope, String dashAlias) {
     enum Mode { LOCAL, ALLOWLIST, OPEN }
 
-    static AccessPolicy parse(int port, String bind, Mode mode, String ranges, boolean kikoeta,
+    static AccessPolicy parse(int port, String bind, Mode mode, String ranges,
                               boolean openai, boolean dashscope, String dashAlias) throws java.io.IOException {
         if (port < 1024 || port > 65535) throw new IllegalArgumentException("端口范围为 1024–65535");
         InetAddress address = mode == Mode.LOCAL ? null : numeric(bind.strip());
@@ -25,7 +25,7 @@ record AccessPolicy(int port, InetAddress lan, Mode mode, List<Prefix> allowed,
         if (!dashAlias.isEmpty() && !dashAlias.matches("[a-zA-Z0-9_.-]{1,80}")) {
             throw new IllegalArgumentException("模型别名格式无效");
         }
-        return new AccessPolicy(port, address, mode, List.copyOf(prefixes), kikoeta, openai, dashscope, dashAlias);
+        return new AccessPolicy(port, address, mode, List.copyOf(prefixes), openai, dashscope, dashAlias);
     }
 
     boolean permits(InetAddress client) {

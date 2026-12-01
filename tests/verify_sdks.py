@@ -29,12 +29,11 @@ def main() -> None:
     args = parser.parse_args()
     base = f"http://127.0.0.1:{args.local_port}"
     os.environ["NO_PROXY"] = "localhost,127.0.0.1"
-    auth = "Basic " + base64.b64encode(b"admin:fixture-basic").decode("ascii")
-    health = urllib.request.Request(base + "/api/v1/health", headers={"Authorization": auth})
-    for attempt in range(40):
+    models = urllib.request.Request(base + "/v1/models", headers={"Authorization": "Bearer fixture-openai"})
+    for _ in range(40):
         try:
-            with urllib.request.urlopen(health, timeout=1) as response:
-                if b'"ready":true' in response.read():
+            with urllib.request.urlopen(models, timeout=1) as response:
+                if response.status == 200:
                     break
         except (OSError, urllib.error.URLError):
             pass

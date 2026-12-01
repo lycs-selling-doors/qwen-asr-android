@@ -19,7 +19,6 @@ import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
 final class AudioFetch {
@@ -198,17 +197,9 @@ final class AudioFetch {
         return Proxy.NO_PROXY;
     }
 
-    static void download(URI uri, Map<String, String> headers, URI trustedLan, File output, long limit,
-                         int timeoutSeconds, Runnable checkpoint) throws IOException {
-        download(uri, headers, trustedLan == null ? List.of() : List.of(trustedLan), false,
-                output, limit, timeoutSeconds, checkpoint);
-    }
-
-    static void download(URI uri, Map<String, String> headers, List<URI> trustedOrigins, boolean allowPrivateLan,
+    static void download(URI uri, List<URI> trustedOrigins, boolean allowPrivateLan,
                          File output, long limit, int timeoutSeconds, Runnable checkpoint) throws IOException {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(timeoutSeconds);
-        URI original = uri;
-        boolean sendHeaders = true;
         for (int redirects = 0; redirects <= MAX_REDIRECTS; redirects++) {
             checkpoint.run();
             long remaining = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
@@ -251,11 +242,10 @@ final class AudioFetch {
             }
 
             OkHttpClient client = clientBuilder.build();
-            Request.Builder request = new Request.Builder()
+            Request request = new Request.Builder()
                     .url(uri.toString())
-                    .header("Accept-Encoding", "identity");
-            if (sendHeaders) headers.forEach(request::header);
-            var call = client.newCall(request.build());
+                    .header("Accept-Encoding", "identity").build();
+            var call = client.newCall(request);
             try (var response = call.execute()) {
                 int status = response.code();
                 if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) {
@@ -270,7 +260,6 @@ final class AudioFetch {
                     if (uri.getScheme().equalsIgnoreCase("https") && !next.getScheme().equalsIgnoreCase("https")) {
                         throw new Wire.ApiError(400, "音频重定向降低了连接安全性");
                     }
-                    sendHeaders &= sameOrigin(original, next);
                     uri = next;
                     continue;
                 }

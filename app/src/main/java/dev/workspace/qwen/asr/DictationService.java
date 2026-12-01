@@ -53,7 +53,6 @@ public final class DictationService extends Service {
                     long processedMs, long durationMs, List<Pcm.Cue> cues) {}
     static volatile FileTask fileTask = new FileTask(false, "", "source", "", "", 0L, 0L, List.of());
     private static volatile Wire activeWire;
-    private static volatile Jobs activeJobs;
     private static volatile Inference activeEngine;
 
     static String backend() { var engine = activeEngine; return engine == null ? "" : engine.backend(); }
@@ -62,7 +61,6 @@ public final class DictationService extends Service {
     static long requestCount() { var wire = activeWire; return wire == null ? 0 : wire.requests(); }
     static int gatewayQueue() { var wire = activeWire; return wire == null ? 0 : wire.pending(); }
     static int inferenceQueue() { var engine = activeEngine; return engine == null ? 0 : engine.pending(); }
-    static long taskCount() { var jobs = activeJobs; return jobs == null ? 0 : jobs.pending(); }
 
     static PerformanceLimit.Status performanceStatus(Context context) {
         Inference current = activeEngine;
@@ -111,7 +109,6 @@ public final class DictationService extends Service {
     private Inference engine;
     private volatile Inference loading;
     private volatile boolean destroyed;
-    private Jobs jobs;
     private Wire wire;
     private LiveCapture capture;
     private MediaProjection projection;
@@ -120,6 +117,11 @@ public final class DictationService extends Service {
 
     static android.content.SharedPreferences prefs(Context context) {
         return context.getSharedPreferences(PREFS, MODE_PRIVATE);
+    }
+
+    static String audioOrigins(android.content.SharedPreferences prefs) {
+        // Older builds shared this allowlist between both URL-fetching protocols.
+        return prefs.getString("audioOrigins", prefs.getString("kikoetaLanSource", ""));
     }
 
     static NativeRuntime.Tuning tuning(Context context) {
@@ -159,7 +161,7 @@ public final class DictationService extends Service {
                 case RELEASE -> releaseEngine();
                 case GATEWAY_STOP -> {
                     closeGateway();
-                    if (engine == null && !status.starting() && (jobs == null || jobs.pending() == 0)) stopSelf();
+                    if (engine == null && !status.starting()) stopSelf();
                 }
                 case STOP -> {
                     update("服务未启动", false, false, false, "");
@@ -195,19 +197,12 @@ public final class DictationService extends Service {
         return START_NOT_STICKY;
     }
 
-    private void ensureJobs() throws java.io.IOException {
-        if (jobs != null) return;
-        jobs = new Jobs(getApplicationContext());
-        activeJobs = jobs;
-    }
-
     private void updateGateway(GatewayConfig config, boolean start) {
         try {
             var policy = config.policy();
             if (start || wire != null) {
                 foreground(captureType);
-                ensureJobs();
-                if (wire == null) wire = new Wire(this, jobs, policy);
+                if (wire == null) wire = new Wire(this, () -> activeEngine, policy);
                 else wire.rebind(policy);
                 activeWire = wire;
                 gateway = new Gateway(wire.addresses(), "");
@@ -232,13 +227,13 @@ public final class DictationService extends Service {
 
     private void releaseEngine() {
         if (engine == null || capture != null || fileTask.running()) return;
-        if ((wire != null && wire.busy()) || !jobs.detachIfIdle()) {
+        if (wire != null && wire.busy()) {
             update("仍有请求或任务在处理，请稍后释放模型", false, true, status.live(), status.liveMessage());
             return;
         }
+        activeEngine = null;
         engine.close();
         engine = null;
-        activeEngine = null;
         update("模型已释放", false, false, false, "");
         if (wire == null) stopSelf();
     }
@@ -246,7 +241,6 @@ public final class DictationService extends Service {
     private void startEngine(boolean probe) throws java.io.IOException {
         if (engine != null || status.starting()) return;
         foreground(0);
-        ensureJobs();
         Inference.Config settings = config(this);
         update(probe ? "正在加载模型并运行短音频自检…" : "正在连接或加载模型…", true, false, false, "");
         initializer.execute(() -> {
@@ -298,7 +292,6 @@ public final class DictationService extends Service {
         loading = null;
         engine = ready;
         activeEngine = ready;
-        jobs.setEngine(ready);
         update(probe ? "短音频自检通过 · " + ready.backend() : "模型已就绪 · " + ready.backend(), false, true, false, "");
         monitorEngine(ready);
     }
@@ -319,7 +312,6 @@ public final class DictationService extends Service {
             foreground(0);
             engine = null;
             activeEngine = null;
-            jobs.setEngine(null);
             NativeRuntime.mark(this, current.modelId(), current.nativeSetup(), false);
             current.close();
             RuntimeLog.add("ERROR", "推理", "", current.modelId(), "运行时提前退出");
@@ -396,7 +388,7 @@ public final class DictationService extends Service {
         Notification notification = new Notification.Builder(this, CHANNEL)
                 .setSmallIcon(android.R.drawable.ic_btn_speak_now)
                 .setContentTitle("Qwen 听写")
-                .setContentText("Kikoeta 本机听写与实时字幕")
+                .setContentText("本机听写与实时字幕")
                 .setContentIntent(PendingIntent.getActivity(this, 0, show, PendingIntent.FLAG_IMMUTABLE))
                 .addAction(new Notification.Action.Builder(null, "停止服务",
                         PendingIntent.getService(this, 1, stop, PendingIntent.FLAG_IMMUTABLE)).build())
@@ -630,8 +622,6 @@ public final class DictationService extends Service {
         if (capture != null) capture.close();
         closeProjection();
         if (wire != null) closeGateway();
-        if (jobs != null) jobs.close();
-        activeJobs = null;
         activeEngine = null;
         if (engine != null) engine.close();
         if (loading != null) loading.close();

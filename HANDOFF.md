@@ -2,7 +2,7 @@
 
 ## 当前分工
 
-更新于 2026-11-28。当前发布版本为 `v0.2.2`。
+更新于 2026-12-01。当前工作区构建版本为 `0.3.0`（`versionCode 6`）。下方 0.2.x 交接与验收记录保留当时的接口和设备状态。
 
 | 负责人 | 构建范围 | 交接内容 |
 | --- | --- | --- |
@@ -10,6 +10,11 @@
 | Antigravity | Android 前端构建，包括 Jetpack Compose 页面、导航、交互与服务状态展示。 | 记录受影响的页面、依赖的服务接口及构建结果。需要增加服务状态或操作时，在交接记录中说明触发场景和预期行为。 |
 
 `MainActivity.kt` 和 `DictationModel.kt` 连接 Compose 界面与 `DictationService.java`。涉及服务指令、状态字段或硬件能力展示的改动，由两边在同一条记录中更新接口行为与验证结果。每次交接记下日期、提交、涉及的风味、验证结果和未决问题。真机验收详情见 [VERIFICATION.md](VERIFICATION.md)。
+
+## 0.3.0 交接
+
+- `snapdragon` 打包 ONNX Runtime Android QNN 1.29.0，`cpu` 打包通用 ONNX Runtime Android 1.29.0。两个 APK 均内嵌 16 kHz 的 Silero VAD INT8，实时听写在采集线程上通过 CPU 运行 VAD。
+- 已删除 Kikoeta 队列、缓存、私有 LRC 下载、Basic 鉴权和对应的 Compose 控件。旧 Kikoeta URL 返回 HTTP 404。旧版共享音频来源白名单由 DashScope 继承，保存设置后写入通用键。
 
 ## 芯片构建状态
 

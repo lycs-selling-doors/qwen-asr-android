@@ -3,7 +3,6 @@ package dev.workspace.qwen.asr;
 import androidx.test.platform.app.InstrumentationRegistry;
 import org.json.JSONObject;
 import org.junit.Test;
-import okhttp3.Credentials;
 import okhttp3.MediaType;
 import okhttp3.MultipartBody;
 import okhttp3.OkHttpClient;
@@ -13,11 +12,7 @@ import okhttp3.RequestBody;
 import java.io.File;
 import java.net.InetAddress;
 import java.net.ServerSocket;
-import java.net.Socket;
-import java.nio.charset.StandardCharsets;
 import java.util.List;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.Assert.*;
@@ -28,17 +23,14 @@ public final class GatewayDeviceTest {
         var client = new OkHttpClient.Builder().proxy(java.net.Proxy.NO_PROXY)
                 .readTimeout(120, TimeUnit.SECONDS).build();
         int port = port();
-        var policy = AccessPolicy.parse(port, "", AccessPolicy.Mode.LOCAL, "", true, true, true, "qwen3-asr-flash");
-        try (var jobs = new Jobs(context); var wire = new Wire(context, jobs, policy)) {
+        var policy = AccessPolicy.parse(port, "", AccessPolicy.Mode.LOCAL, "", true, true, "qwen3-asr-flash");
+        try (var wire = new Wire(context, () -> null, policy)) {
             String base = "http://127.0.0.1:" + port;
-            String basic = Credentials.basic("admin", Secrets.get(context, "password", true));
             String openai = "Bearer " + Secrets.get(context, "openaiKey", true);
             String dash = "Bearer " + Secrets.get(context, "dashKey", true);
 
             assertEquals(401, get(client, base + "/v1/models", "Bearer invalid").code);
             assertEquals(200, get(client, base + "/v1/models", openai).code);
-            assertFalse(new JSONObject(get(client, base + "/api/v1/health", basic).body).getBoolean("ready"));
-            assertTrue(new JSONObject(get(client, base + "/api/v1/cache", basic).body).has("entries"));
             assertEquals(400, post(client, base + AudioApi.DASH_PATH, dash, json("{}")).code);
             assertEquals(400, post(client, base + "/v1/audio/transcriptions", openai, json("{}")).code);
             assertEquals(404, post(client, base + "/v1/audio/transcriptions", openai,
@@ -46,90 +38,14 @@ public final class GatewayDeviceTest {
 
             try (var reserved = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
                 var blocked = AccessPolicy.parse(reserved.getLocalPort(), "", AccessPolicy.Mode.LOCAL,
-                        "", true, true, true, "");
+                        "", true, true, "");
                 assertThrows(java.io.IOException.class, () -> wire.rebind(blocked));
                 assertEquals(200, get(client, base + "/v1/models", openai).code);
             }
-            wire.rebind(AccessPolicy.parse(port, "", AccessPolicy.Mode.LOCAL, "", true, false, true, ""));
+            wire.rebind(AccessPolicy.parse(port, "", AccessPolicy.Mode.LOCAL, "", false, true, ""));
             assertEquals(404, get(client, base + "/v1/models", openai).code);
-            assertEquals(200, get(client, base + "/api/v1/cache", basic).code);
+            assertEquals(400, post(client, base + AudioApi.DASH_PATH, dash, json("{}")).code);
         }
-    }
-
-    @Test public void kikoetaWaitsForEventsWhileOtherRequestsProceed() throws Exception {
-        var context = InstrumentationRegistry.getInstrumentation().getTargetContext();
-        var client = new OkHttpClient.Builder().proxy(java.net.Proxy.NO_PROXY).build();
-        int port = port();
-        var policy = AccessPolicy.parse(port, "", AccessPolicy.Mode.LOCAL, "", true, false, false, "");
-        var config = new Inference.Config("http://127.0.0.1:1", "http://127.0.0.1:1", "fixture", "", "en",
-                "简体中文", "online", "", new NativeRuntime.Tuning("CPU", 1, 512, 2048, 256, 99));
-        try (var engine = new Inference(context, config); var jobs = new Jobs(context, pausedWorker());
-             var wire = new Wire(context, jobs, policy, new Wire.Authentication("fixture", "", ""))) {
-            jobs.setEngine(engine);
-            String base = "http://127.0.0.1:" + port;
-            String auth = Credentials.basic("admin", "fixture");
-            var created = post(client, base + "/api/v1/jobs", auth,
-                    json("{\"files\":[{\"url\":\"https://example.invalid/speech.wav\",\"name\":\"fixture.wav\"}]}"));
-            assertEquals(201, created.code);
-            String job = base + "/api/v1/jobs/" + new JSONObject(created.body).getString("job_id");
-            String events = job + "/events?after=0";
-
-            long started = System.nanoTime();
-            var empty = new JSONObject(get(client, events, auth).body);
-            assertTrue(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started) >= 1000);
-            assertFalse(empty.getBoolean("closed"));
-            assertEquals(0, empty.getInt("cursor"));
-
-            var reader = Executors.newSingleThreadExecutor();
-            try {
-                long before = wire.requests();
-                var pending = reader.submit(() -> get(client, events, auth));
-                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(1);
-                while (wire.requests() == before && System.nanoTime() < deadline) Thread.sleep(10);
-                assertTrue(wire.requests() > before);
-                assertEquals(200, get(client, base + "/api/v1/health", auth).code);
-                assertEquals(200, post(client, job + "/cancel", auth, json("{}")).code);
-                assertTrue(new JSONObject(pending.get(3, TimeUnit.SECONDS).body).getBoolean("closed"));
-                assertEquals("cancelled", new JSONObject(get(client, job, auth).body).getString("status"));
-            } finally {
-                reader.shutdownNow();
-            }
-        }
-    }
-
-    @Test public void kikoetaAcceptsSlowBodyAndClosesIdleConnection() throws Exception {
-        var context = InstrumentationRegistry.getInstrumentation().getTargetContext();
-        int port = port();
-        var policy = AccessPolicy.parse(port, "", AccessPolicy.Mode.LOCAL, "", true, false, false, "");
-        try (var jobs = new Jobs(context);
-             var wire = new Wire(context, jobs, policy, new Wire.Authentication("fixture", "", ""));
-             var idle = new Socket("127.0.0.1", port); var post = new Socket("127.0.0.1", port)) {
-            idle.setSoTimeout(13_000);
-            post.setSoTimeout(13_000);
-            var output = post.getOutputStream();
-            output.write(("POST /api/v1/jobs HTTP/1.1\r\nHost: localhost\r\nAuthorization: "
-                    + Credentials.basic("admin", "fixture") + "\r\nContent-Length: 2\r\n\r\n")
-                    .getBytes(StandardCharsets.US_ASCII));
-            output.flush();
-            Thread.sleep(4500);
-            output.write("{}".getBytes(StandardCharsets.US_ASCII));
-            output.flush();
-            String response = new String(Wire.readBounded(post.getInputStream(), 8192), StandardCharsets.UTF_8);
-            assertTrue(response.startsWith("HTTP/1.1 503 "));
-            assertEquals(-1, idle.getInputStream().read());
-        }
-    }
-
-    private static java.util.concurrent.ExecutorService pausedWorker() {
-        var worker = Executors.newSingleThreadExecutor();
-        worker.submit(() -> {
-            try {
-                new CountDownLatch(1).await();
-            } catch (InterruptedException stopped) {
-                Thread.currentThread().interrupt();
-            }
-        });
-        return worker;
     }
 
     @Test public void onDeviceShortAudio() throws Exception {
@@ -152,9 +68,8 @@ public final class GatewayDeviceTest {
             var client = new OkHttpClient.Builder().proxy(java.net.Proxy.NO_PROXY)
                     .readTimeout(120, TimeUnit.SECONDS).build();
             int port = port();
-            var policy = AccessPolicy.parse(port, "", AccessPolicy.Mode.LOCAL, "", true, true, true, "qwen3-asr-flash");
-            try (var jobs = new Jobs(context); var wire = new Wire(context, jobs, policy)) {
-                jobs.setEngine(inference);
+            var policy = AccessPolicy.parse(port, "", AccessPolicy.Mode.LOCAL, "", true, true, "qwen3-asr-flash");
+            try (var wire = new Wire(context, () -> inference, policy)) {
                 var base = "http://127.0.0.1:" + port;
                 var openai = "Bearer " + Secrets.get(context, "openaiKey", true);
                 byte[] wav = Pcm.wav(pcm);
@@ -259,12 +174,11 @@ public final class GatewayDeviceTest {
         var context = InstrumentationRegistry.getInstrumentation().getTargetContext();
         var config = new Inference.Config("", "", "", "", "en", "简体中文", "off", Models.LARGE.id(),
                 new NativeRuntime.Tuning("CPU", 6, 512, 2048, 256, 99));
-        var policy = AccessPolicy.parse(port, "", AccessPolicy.Mode.LOCAL, "", true, true, true, "qwen3-asr-flash");
-        try (var engine = new Inference(context, config); var jobs = new Jobs(context)) {
+        var policy = AccessPolicy.parse(port, "", AccessPolicy.Mode.LOCAL, "", true, true, "qwen3-asr-flash");
+        try (var engine = new Inference(context, config)) {
             engine.awaitReady();
-            jobs.setEngine(engine);
-            try (var wire = new Wire(context, jobs, policy,
-                    new Wire.Authentication("fixture-basic", "fixture-openai", "fixture-dash"))) {
+            try (var wire = new Wire(context, () -> engine, policy,
+                    new Wire.Authentication("fixture-openai", "fixture-dash"))) {
                 long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(100);
                 while (System.nanoTime() < deadline && (wire.requests() < 4 || wire.busy())) Thread.sleep(100);
                 assertTrue("SDK smoke client did not complete requests", wire.requests() >= 4 && !wire.busy());

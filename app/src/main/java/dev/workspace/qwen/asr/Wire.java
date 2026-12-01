@@ -1,7 +1,6 @@
 package dev.workspace.qwen.asr;
 
 import android.content.Context;
-import android.util.Base64;
 import org.json.JSONException;
 import org.json.JSONObject;
 
@@ -29,16 +28,14 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Supplier;
 
 final class Wire implements AutoCloseable {
     static final int PORT = 2370;
-    static final String USER = "admin";
     private static final int SOCKET_READ_TIMEOUT_MS = 4_000;
     private static final int LOOPBACK_REQUEST_LINE_TIMEOUT_MS = 10_000;
-    private static final int KIKOETA_READ_TIMEOUT_MS = 15_000;
-    private final Jobs jobs;
+    private final Supplier<Inference> engine;
     private final AudioApi api;
-    private final byte[] basic;
     private final byte[] openai;
     private final byte[] dash;
     private final Map<InetSocketAddress, ServerSocket> listeners = new LinkedHashMap<>();
@@ -50,18 +47,15 @@ final class Wire implements AutoCloseable {
     private volatile AccessPolicy policy;
     private volatile boolean closed;
 
-    record Authentication(String password, String openai, String dashscope) {}
+    record Authentication(String openai, String dashscope) {}
 
-    Wire(Context context, Jobs jobs, AccessPolicy policy) throws IOException {
-        this(context, jobs, policy, new Authentication(Secrets.get(context, "password", true),
-                Secrets.get(context, "openaiKey", true), Secrets.get(context, "dashKey", true)));
+    Wire(Context context, Supplier<Inference> engine, AccessPolicy policy) throws IOException {
+        this(context, engine, policy, new Authentication(Secrets.get(context, "openaiKey", true), Secrets.get(context, "dashKey", true)));
     }
 
-    Wire(Context context, Jobs jobs, AccessPolicy policy, Authentication authentication) throws IOException {
-        this.jobs = jobs;
-        api = new AudioApi(context, jobs);
-        basic = auth("Basic ", Base64.encodeToString((USER + ":" + authentication.password())
-                .getBytes(StandardCharsets.UTF_8), Base64.NO_WRAP));
+    Wire(Context context, Supplier<Inference> engine, AccessPolicy policy, Authentication authentication) throws IOException {
+        this.engine = engine;
+        api = new AudioApi(context, engine);
         openai = auth("Bearer ", authentication.openai());
         dash = auth("Bearer ", authentication.dashscope());
         rebind(policy);
@@ -146,7 +140,7 @@ final class Wire implements AutoCloseable {
         }
     }
 
-    private enum Protocol { KIKOETA, OPENAI, DASHSCOPE }
+    private enum Protocol { OPENAI, DASHSCOPE }
     private record Incoming(String method, String target, Protocol protocol, Map<String, String> headers) {}
 
     private void serve(Socket socket) {
@@ -175,7 +169,6 @@ final class Wire implements AutoCloseable {
             };
             Response response;
             String stage = "请求行";
-            String operation = "";
             String timeoutStage = "";
             try {
                 String[] request = line(bounded).split(" ");
@@ -184,8 +177,8 @@ final class Wire implements AutoCloseable {
                 }
                 String path = request[1].split("\\?", 2)[0];
                 protocol = protocol(path);
-                operation = protocol == Protocol.KIKOETA ? kikoetaOperation(path) : "";
-                socket.setSoTimeout(protocol == Protocol.KIKOETA ? KIKOETA_READ_TIMEOUT_MS : SOCKET_READ_TIMEOUT_MS);
+                if (protocol == null) throw new ApiError(404, "找不到接口");
+                socket.setSoTimeout(SOCKET_READ_TIMEOUT_MS);
                 stage = "请求头";
                 var fields = new HashMap<String, String>();
                 for (int i = 0; ; i++) {
@@ -207,7 +200,7 @@ final class Wire implements AutoCloseable {
             } catch (JSONException | IllegalArgumentException error) {
                 response = error(protocol, 400, "请求格式不正确");
             } catch (java.net.SocketTimeoutException timeout) {
-                timeoutStage = " · " + stage + operation;
+                timeoutStage = " · " + stage;
                 response = error(protocol, 408, "读取" + stage + "超时");
             } catch (EOFException | java.net.SocketException | InterruptedException disconnected) {
                 return;
@@ -218,7 +211,7 @@ final class Wire implements AutoCloseable {
                 String label = (protocol == null ? "" : protocol + " ") + "HTTP " + response.status();
                 RuntimeLog.add("WARN", "网关", "", "", label + timeoutStage);
             }
-            send(socket, protocol, response);
+            send(socket, response);
         } catch (IOException | JSONException ignored) {
         } finally {
             connections.remove(socket);
@@ -229,22 +222,12 @@ final class Wire implements AutoCloseable {
     private static Protocol protocol(String path) {
         if (path.startsWith("/v1/")) return Protocol.OPENAI;
         if (path.startsWith("/api/v1/services/") || path.startsWith("/api/v1/tasks/")) return Protocol.DASHSCOPE;
-        return Protocol.KIKOETA;
-    }
-
-    private static String kikoetaOperation(String path) {
-        if (path.startsWith("/api/v1/jobs/") && path.endsWith("/events")) return " · 任务事件";
-        if (path.equals("/api/v1/jobs")) return " · 任务提交";
-        if (path.startsWith("/api/v1/jobs/")) return " · 任务状态或控制";
-        if (path.equals("/api/v1/cache")) return " · 缓存列表";
-        if (path.startsWith("/api/v1/output/")) return " · 字幕下载";
-        return "";
+        return null;
     }
 
     private Response route(Socket socket, InputStream input, InputStream raw, Incoming request) throws Exception {
         AccessPolicy active = policy;
         byte[] expected = switch (request.protocol()) {
-            case KIKOETA -> active.kikoeta() ? basic : null;
             case OPENAI -> active.openai() ? openai : null;
             case DASHSCOPE -> active.dashscope() ? dash : null;
         };
@@ -257,23 +240,17 @@ final class Wire implements AutoCloseable {
         if (headers.containsKey("transfer-encoding")) throw new ApiError(400, "此接口要求 Content-Length");
         boolean post = request.method().equals("POST");
         if (!post && !request.method().equals("GET")) throw new ApiError(405, "不支持此 HTTP 方法");
-        int limit = request.protocol() == Protocol.KIKOETA ? 256 * 1024 : AudioApi.MAX_BODY;
         int size = 0;
         if (post) {
             String length = headers.get("content-length");
             if (length == null) throw new ApiError(411, "缺少 Content-Length");
             if (!length.matches("[0-9]{1,9}")) throw new ApiError(400, "无效的 Content-Length");
             size = Integer.parseInt(length);
-            if (size > limit) throw new ApiError(413, "请求体过大");
+            if (size > AudioApi.MAX_BODY) throw new ApiError(413, "请求体过大");
             if (headers.containsKey("expect")) {
                 if (!headers.get("expect").equalsIgnoreCase("100-continue")) throw new ApiError(417, "不支持此 Expect 请求头");
                 socket.getOutputStream().write("HTTP/1.1 100 Continue\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
             }
-        }
-        if (request.protocol() == Protocol.KIKOETA) {
-            byte[] body = readBody(input, size);
-            JSONObject json = post ? size == 0 ? new JSONObject() : new JSONObject(new String(body, StandardCharsets.UTF_8)) : null;
-            return jobs.route(request.method(), request.target(), json);
         }
         if (!post && request.protocol() == Protocol.OPENAI && request.target().equals("/v1/models")) return api.models();
         boolean dash = request.protocol() == Protocol.DASHSCOPE;
@@ -287,8 +264,8 @@ final class Wire implements AutoCloseable {
         byte[] body = readBody(input, size);
         socket.setSoTimeout(500);
         var budget = new SyncBudget(() -> {
-            Inference engine = jobs.engine();
-            return engine != null && (engine.recovering() || engine.waitingForPerformanceLimit());
+            Inference current = engine.get();
+            return current != null && (current.recovering() || current.waitingForPerformanceLimit());
         });
         Thread worker = Thread.currentThread();
         final class Peer implements Runnable {
@@ -380,7 +357,7 @@ final class Wire implements AutoCloseable {
         return AudioApi.error(protocol == Protocol.DASHSCOPE, protocol == Protocol.OPENAI, status, message);
     }
 
-    private static void send(Socket socket, Protocol protocol, Response response) throws IOException {
+    private static void send(Socket socket, Response response) throws IOException {
         String status = switch (response.status()) {
             case 200 -> "OK";
             case 201 -> "Created";
@@ -396,12 +373,11 @@ final class Wire implements AutoCloseable {
             case 429 -> "Too Many Requests";
             default -> "Service Unavailable";
         };
-        String auth = protocol == Protocol.KIKOETA ? "Basic realm=\"Qwen ASR\"" : "Bearer";
         var output = socket.getOutputStream();
         output.write(("HTTP/1.1 " + response.status() + " " + status + "\r\n"
                 + "Content-Type: " + response.contentType() + "\r\n"
                 + "Content-Length: " + response.body().length + "\r\n"
-                + (response.status() == 401 ? "WWW-Authenticate: " + auth + "\r\n" : "")
+                + (response.status() == 401 ? "WWW-Authenticate: Bearer\r\n" : "")
                 + "Cache-Control: no-store\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
         output.write(response.body());
         output.flush();

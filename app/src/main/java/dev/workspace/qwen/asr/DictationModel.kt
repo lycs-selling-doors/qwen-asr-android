@@ -31,7 +31,6 @@ internal data class ScreenState(
     val requests: Long = 0,
     val connectionsQueued: Int = 0,
     val inferenceQueued: Int = 0,
-    val jobs: Long = 0,
     val backend: String = "",
     val runningModel: String = "",
     val recovering: Boolean = false,
@@ -51,8 +50,7 @@ internal data class ScreenState(
     val translation: String = "offline",
     val audioDecoder: String = "auto",
     val allowPrivateAudio: Boolean = true,
-    val kikoetaLanSource: String = "",
-    val kikoetaOutput: String = "source",
+    val audioOrigins: String = "",
     val devices: NativeRuntime.Devices? = null,
     val logs: List<RuntimeLog.Event> = emptyList(),
     val localCheckFailed: Boolean = false,
@@ -136,7 +134,6 @@ internal class DictationModel(private val app: Application, private val saved: S
                         requests = DictationService.requestCount(),
                         connectionsQueued = DictationService.gatewayQueue(),
                         inferenceQueued = DictationService.inferenceQueue(),
-                        jobs = DictationService.taskCount(),
                         backend = backend,
                         runningModel = runningModel,
                         recovering = recovering,
@@ -179,8 +176,7 @@ internal class DictationModel(private val app: Application, private val saved: S
                 translation = prefs.getString("translationMode", "offline")!!,
                 audioDecoder = prefs.getString("audioDecoder", "auto")!!,
                 allowPrivateAudio = prefs.getBoolean("allowPrivateAudio", true),
-                kikoetaLanSource = prefs.getString("kikoetaLanSource", "")!!,
-                kikoetaOutput = prefs.getString("kikoetaOutput", "source")!!,
+                audioOrigins = DictationService.audioOrigins(prefs),
                 performanceStatus = performanceStatus,
                 rtfStatus = rtfStatus,
                 rtfIncidents = rtfIncidents
@@ -266,21 +262,6 @@ internal class DictationModel(private val app: Application, private val saved: S
         notify("解码器设置已应用于下一次文件解码")
     }
 
-    fun saveKikoetaOutput(mode: String) {
-        val normalized = when (mode) {
-            "source", "bilingual", "translation" -> mode
-            else -> "source"
-        }
-        prefs.edit().putString("kikoetaOutput", normalized).apply()
-        refresh()
-        val label = when (normalized) {
-            "bilingual" -> "双语（原文 / 译文）"
-            "translation" -> "仅译文"
-            else -> "仅原文（跳过翻译）"
-        }
-        notify("Kikoeta 输出已设为：$label")
-    }
-
     fun saveAudioFetchPolicy(allowPrivate: Boolean, rawOrigins: String): Boolean {
         val trimmed = rawOrigins.trim()
         if (trimmed.isNotBlank()) {
@@ -295,7 +276,8 @@ internal class DictationModel(private val app: Application, private val saved: S
         }
         prefs.edit()
             .putBoolean("allowPrivateAudio", allowPrivate)
-            .putString("kikoetaLanSource", trimmed)
+            .putString("audioOrigins", trimmed)
+            .remove("kikoetaLanSource")
             .apply()
         refresh()
         return true
@@ -476,16 +458,14 @@ internal class DictationModel(private val app: Application, private val saved: S
         viewModelScope.launch {
             val code = runCatching {
                 runInterruptible(Dispatchers.IO) {
-                    val openai = !config.kikoeta() && config.openai()
-                    val dash = !config.kikoeta() && !openai && config.dashscope()
-                    if (!config.kikoeta() && !openai && !dash) return@runInterruptible 0
-                    val path = if (dash) AudioApi.DASH_PATH else if (openai) "/v1/models" else "/api/v1/health"
+                    val openai = config.openai()
+                    val dash = !openai && config.dashscope()
+                    if (!openai && !dash) return@runInterruptible 0
+                    val path = if (dash) AudioApi.DASH_PATH else "/v1/models"
                     val connection = URI.create(address + path).toURL().openConnection(java.net.Proxy.NO_PROXY) as HttpURLConnection
                     try {
-                        val secret = Secrets.get(app, if (dash) "dashKey" else if (openai) "openaiKey" else "password", true)
-                        val auth = if (dash || openai) "Bearer " + secret else "Basic " +
-                            android.util.Base64.encodeToString(("admin:" + secret).toByteArray(), android.util.Base64.NO_WRAP)
-                        connection.setRequestProperty("Authorization", auth)
+                        val secret = Secrets.get(app, if (dash) "dashKey" else "openaiKey", true)
+                        connection.setRequestProperty("Authorization", "Bearer " + secret)
                         connection.connectTimeout = 3000
                         connection.readTimeout = 4000
                         if (dash) {
@@ -500,7 +480,7 @@ internal class DictationModel(private val app: Application, private val saved: S
                     }
                 }
             }.getOrDefault(-1)
-            val connected = code == 200 || (!config.kikoeta() && !config.openai() && config.dashscope() && code == 400)
+            val connected = code == 200 || (!config.openai() && config.dashscope() && code == 400)
             mutable.update { it.copy(localCheckFailed = code == -1) }
             notify(
                 when {

@@ -30,7 +30,7 @@ internal fun ServiceScreen(
     val config = GatewayConfig.read(activity)
     val base = addresses.firstOrNull() ?: "http://127.0.0.1:${config.port()}"
     val qwen = LocalQwenColors.current
-    var selectedTab by rememberSaveable { mutableStateOf("kikoeta") }
+    var selectedTab by rememberSaveable { mutableStateOf(if (config.dashscope() && !config.openai()) "dash" else "openai") }
 
     val modeLabel = when (config.mode()) {
         "ALLOWLIST" -> "IP 白名单"
@@ -39,14 +39,13 @@ internal fun ServiceScreen(
     }
 
     val enabledTabs = buildSet {
-        if (config.kikoeta()) add("kikoeta")
         if (config.openai()) add("openai")
         if (config.dashscope()) add("dash")
     }
 
     val audioPolicyNote = if (state.allowPrivateAudio) {
         "已自动支持公网、VPN Fake-IP、系统代理、局域网及 Tailscale 音源"
-    } else if (state.kikoetaLanSource.isNotBlank()) {
+    } else if (state.audioOrigins.isNotBlank()) {
         "支持公网、VPN Fake-IP、系统代理 + 已配置的白名单内网音源"
     } else {
         "支持公网、VPN Fake-IP 与系统代理（内网音源已关闭）"
@@ -181,7 +180,6 @@ internal fun ServiceScreen(
                     ) {
                         HeroMetric("已认证请求", state.requests.toString(), fg, fgMuted, Modifier.weight(1f))
                         HeroMetric("排队连接", (state.connectionsQueued + state.inferenceQueued).toString(), fg, fgMuted, Modifier.weight(1f))
-                        HeroMetric("批量任务", state.jobs.toString(), fg, fgMuted, Modifier.weight(1f))
                     }
 
                     Row(
@@ -310,18 +308,28 @@ internal fun ServiceScreen(
             }
         }
 
-        // Tabbed Protocol Inspector (replaces 3 giant identical stacked cards)
         SectionLabel("接入协议与凭据")
 
         PillTabSelector(
-            selected = selectedTab,
-            options = listOf("kikoeta" to "Kikoeta", "openai" to "OpenAI", "dash" to "百炼 DashScope"),
+            selected = if (selectedTab == "dash") "dash" else "openai",
+            options = listOf("openai" to "OpenAI", "dash" to "百炼 DashScope"),
             accentDots = enabledTabs,
             onSelect = { selectedTab = it }
         )
 
-        val current = when (selectedTab) {
-            "openai" -> ProtocolSpec(
+        val current = if (selectedTab == "dash") {
+            ProtocolSpec(
+                name = "阿里云百炼 DashScope",
+                desc = "同步多模态语音识别接口，支持 Base64 Data URI 与 HTTP(S) 音频链接",
+                enabled = config.dashscope(),
+                authLabel = "Bearer API Key",
+                url = base + AudioApi.DASH_PATH,
+                secretKey = "dashKey",
+                example = "curl -H \"Authorization: Bearer \$QWEN_DASH_KEY\" -H \"Content-Type: application/json\" -d @request.json $base${AudioApi.DASH_PATH}",
+                footnote = "模型别名：${config.alias().ifBlank { "未映射，直接使用本地模型 ID" }}\n$audioPolicyNote"
+            )
+        } else {
+            ProtocolSpec(
                 name = "OpenAI Audio 协议",
                 desc = "兼容 /v1/models 与 /v1/audio/transcriptions（multipart 上传，支持 json / text）",
                 enabled = config.openai(),
@@ -330,26 +338,6 @@ internal fun ServiceScreen(
                 secretKey = "openaiKey",
                 example = "curl -H \"Authorization: Bearer \$QWEN_OPENAI_KEY\" $base/v1/models",
                 footnote = "单次同步上传上限 8 MiB / 5 分钟"
-            )
-            "dash" -> ProtocolSpec(
-                name = "阿里云百炼 DashScope",
-                desc = "同步多模态语音识别接口，支持 Base64 Data URI 与 HTTP(S) 音频链接",
-                enabled = config.dashscope(),
-                authLabel = "Bearer API Key",
-                url = base + AudioApi.DASH_PATH,
-                secretKey = "dashKey",
-                example = "curl -H \"Authorization: Bearer \$QWEN_DASH_KEY\" -H \"Content-Type: application/json\" -d @request.json $base${AudioApi.DASH_PATH}",
-                footnote = "模型别名：${config.alias().ifBlank { "未映射，直接使用本地模型 ID" }}"
-            )
-            else -> ProtocolSpec(
-                name = "Kikoeta 原生听写协议",
-                desc = "支持批量音轨任务、事件轮询、结果缓存与私有 LRC 字幕下载",
-                enabled = config.kikoeta(),
-                authLabel = "Basic · admin",
-                url = "$base/api/v1/health",
-                secretKey = "password",
-                example = "curl -u admin $base/api/v1/health",
-                footnote = audioPolicyNote
             )
         }
 
@@ -368,29 +356,6 @@ internal fun ServiceScreen(
             )
 
             if (current.enabled) {
-                if (selectedTab == "kikoeta") {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(
-                            text = "Kikoeta 输出文本（即时生效）",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        PillTabSelector(
-                            selected = state.kikoetaOutput,
-                            options = listOf("source" to "仅原文", "bilingual" to "双语", "translation" to "仅译文"),
-                            onSelect = { model.saveKikoetaOutput(it) }
-                        )
-                        Text(
-                            text = when (state.kikoetaOutput) {
-                                "bilingual" -> "每行同步输出「原文 / 译文」，需开启翻译"
-                                "translation" -> "仅输出翻译后的目标语言字幕，需开启翻译"
-                                else -> "跳过翻译步骤，直接输出 Qwen3-ASR 识别原文 LRC，速度更快且免离线翻译包"
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(14.dp),
