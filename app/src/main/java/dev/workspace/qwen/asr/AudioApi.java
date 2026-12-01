@@ -11,6 +11,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.Base64;
 import java.util.Map;
+import java.util.function.Supplier;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Semaphore;
@@ -23,12 +24,12 @@ final class AudioApi {
     static final int MAX_AUDIO = 8 * 1024 * 1024;
     static final int MAX_BODY = 12 * 1024 * 1024;
     private final Context context;
-    private final Jobs jobs;
+    private final Supplier<Inference> engine;
     private final Semaphore slots = new Semaphore(2);
 
-    AudioApi(Context context, Jobs jobs) {
+    AudioApi(Context context, Supplier<Inference> engine) {
         this.context = context;
-        this.jobs = jobs;
+        this.engine = engine;
     }
 
     Response models() throws JSONException {
@@ -37,8 +38,8 @@ final class AudioApi {
         for (Models.Card card : Models.CARDS) {
             if (repository.installed(card) != null) items.put(model(card.id()));
         }
-        Inference engine = jobs.engine();
-        if (engine != null && engine.modelId().equals("external")) items.put(model("external"));
+        Inference current = engine.get();
+        if (current != null && current.modelId().equals("external")) items.put(model("external"));
         return Response.json(200, new JSONObject().put("object", "list").put("data", items));
     }
 
@@ -88,7 +89,7 @@ final class AudioApi {
         if (id.isBlank()) throw new ApiError(400, "缺少 model");
         if (!access.dashAlias().isEmpty() && id.equals(access.dashAlias())) {
             Models.Pair selected = new Models(context).selected(DictationService.prefs(context).getString("modelId", ""));
-            Inference active = jobs.engine();
+            Inference active = engine.get();
             id = active != null ? active.modelId() : selected != null ? selected.card().id() : id;
         }
         Inference engine = requireModel(id);
@@ -128,8 +129,8 @@ final class AudioApi {
         } else {
             var prefs = DictationService.prefs(context);
             boolean allowPrivate = prefs.getBoolean("allowPrivateAudio", true);
-            var trusted = AudioFetch.parseOrigins(prefs.getString("kikoetaLanSource", ""));
-            AudioFetch.download(AudioFetch.url(value), Map.of(), trusted, allowPrivate, audio, MAX_AUDIO, 60, checkpoint);
+            var trusted = AudioFetch.parseOrigins(DictationService.audioOrigins(prefs));
+            AudioFetch.download(AudioFetch.url(value), trusted, allowPrivate, audio, MAX_AUDIO, 60, checkpoint);
         }
         TranslationResult result = transcribe(engine, audio, language, "DashScope", checkpoint);
         return Response.json(200, new JSONObject().put("request_id", UUID.randomUUID().toString())
@@ -140,7 +141,7 @@ final class AudioApi {
     }
 
     private Inference requireModel(String id) throws ApiError {
-        Inference current = jobs.engine();
+        Inference current = engine.get();
         if (current != null && current.modelId().equals(id)) return current;
         Models.Pair pair = new Models(context).selected(id);
         if (pair == null && !(id.equals("external")

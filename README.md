@@ -13,9 +13,9 @@
 
 | 模块 | 功能亮点 |
 | --- | --- |
-| **实时听写** | 支持麦克风与系统播放音频内录；实时流式展示原文/译文/双语字幕，支持悬浮字幕、语种快捷抽屉与一键导出 SRT。 |
+| **实时听写** | 麦克风与系统内录均使用内置 Silero VAD INT8 检测语音与句尾停顿，生成原文或翻译字幕，支持悬浮字幕与 SRT 导出。 |
 | **文件转写** | 直接导入本地音频与视频文件（MP4 / MKV / MOV / WebM / MP3 / M4A / WAV / FLAC 等），通过 `FileDescriptor` 零拷贝提取音轨，按 8 秒分段实时流式出字，支持单次任务切换语种与输出模式（仅原文 / 双语 / 仅译文），并支持一键复制及导出 **SRT / LRC / TXT**。 |
-| **本地 API 服务** | 独立网关开关与实时请求指标，同时兼容 **Kikoeta**、**OpenAI Audio** 与 **阿里云百炼 DashScope** 三种协议，凭据默认加密存储、一键复制地址/密钥/cURL 示例。 |
+| **本地 API 服务** | 支持 **OpenAI Audio** 与 **阿里云百炼 DashScope**，提供请求指标、加密凭据和可复制的接入命令。 |
 | **端侧与联网翻译** | 默认支持 ML Kit 端侧离线翻译包（飞行模式可用），也支持手动配置 OpenAI 兼容联网翻译接口或设为「仅听写」。 |
 | **运行日志与诊断** | 深色终端风格实时脱敏日志（搜索、分级筛选、暂停跟随、导出），内置 CPU / GPU / NPU 设备枚举与短音频自检。 |
 
@@ -29,7 +29,7 @@
 2. **硬件自检**：在「设置 → 推理与硬件」或「设备诊断」运行短音频自检。自动档优先启用本机已验证的 HTP0，其余情况使用 CPU。
 3. **实时听写**：在「听写」页选择麦克风或播放内录并点击录制按钮；点击右上角语种胶囊可快速切换识别语种与翻译模式。
 4. **音视频文件转写**：切到「文件」页导入本地音频或视频，选择识别语言与输出模式（默认「仅原文」），点击开始即可在前台服务下流式转写并导出 SRT / LRC / TXT。
-5. **对接外部应用（Kikoeta / SDK）**：在「服务」页开启 API 监听（默认监听本机 `127.0.0.1:2370`），可按需切换协议标签页复制地址与密钥。
+5. **对接外部应用**：在「设置 → 网关与音频来源」中启用所需协议，再在「服务」页开启 API 监听。默认地址为 `127.0.0.1:2370`，协议页提供接口地址和密钥。
 
 ---
 
@@ -37,22 +37,20 @@
 
 | 协议 | 默认状态 | 鉴权 | 接口契约 |
 | --- | --- | --- | --- |
-| **Kikoeta** | 开启 | Basic（`admin`） | `/api/v1/health`、任务队列、事件流、缓存查询、暂停/恢复/取消与私有 LRC 下载 |
 | **OpenAI Audio** | 手动开启 | Bearer | `GET /v1/models`、`POST /v1/audio/transcriptions`（multipart：`file`、`model`、`language`、`json`/`text`） |
 | **百炼 DashScope** | 手动开启 | Bearer | `POST /api/v1/services/aigc/multimodal-generation/generation`（Base64 Data URI 或 HTTP(S) 音频地址，支持云模型别名映射） |
 
-### Kikoeta 输出文本可选
-- 在「服务 → Kikoeta」或「设置 → 网关与音频来源」中可**即时切换** Kikoeta 任务的输出模式（无需重载模型）：
-  - **仅原文（默认）**：跳过翻译步骤，直接输出 Qwen3-ASR 识别原文 `.lrc`（未开启翻译或无离线语言包也可正常使用）。
-  - **双语**：以 `[mm:ss.xx]原文 / 译文` 单行格式输出 `.bi.lrc`。
-  - **仅译文**：输出目标语言 `.zh.lrc`。
-- 若客户端请求体显式传入 `flags.enable_translate = false`，自动按「仅原文」执行。
-
-### 音频 URL 下载网络策略
+### DashScope 音频 URL 下载网络策略
 - 自动兼容公网地址、自定义 HTTP(S) 端口、**VPN Fake-IP**（`198.18.0.0/15`、`fc00::/18`）及系统 HTTP 代理。
 - DNS 多记录自动过滤有效授权地址，兼容含空格或中日文字符的音频 URL 与重定向。
 - 默认允许已鉴权任务访问局域网与 Tailscale（`100.64.0.0/10`）内网音源，也可在「设置 → 网关与音频来源」中关闭并改用多来源白名单；本机回环、本机网卡与链路本地地址始终严格拦截。
-- 同步上传音频上限 8 MiB / 5 分钟；Kikoeta 单条音轨下载上限 1 GiB / 20 分钟。局域网监听支持「仅本机」「IP 白名单（IPv4/IPv6/CIDR）」「局域网全开」三种模式。
+- 同步识别音频上限为 8 MiB / 5 分钟。局域网监听支持「仅本机」「IP 白名单（IPv4/IPv6/CIDR）」「局域网全开」三种模式。
+
+## 实时听写的语音检测
+
+- 两个 0.3.0 安装包都内嵌 sherpa-onnx 导出的 16 kHz Silero VAD INT8。模型约 208 KiB，SHA-256 为 `c36d490aff5ab924ca6c7aeec4d8f6bd3d22db6fa17611b9c5b17eae58ac3a20`。 [模型来源](https://k2-fsa.github.io/sherpa/onnx/vad/silero-vad.html)
+- `cpu` 使用 `onnxruntime-android:1.29.0`，`snapdragon` 使用 `onnxruntime-android-qnn:1.29.0`。两个风味的 Silero 会话都使用单线程 CPU 执行，ASR 的 CPU / Hexagon HTP0 由 `llama.cpp` 独立配置。 [Android 运行时](https://onnxruntime.ai/docs/tutorials/mobile/) · [QNN 发行包](https://central.sonatype.com/artifact/com.microsoft.onnxruntime/onnxruntime-android-qnn/1.29.0)
+- 实时录音按 32 ms 分帧。句尾静音约 320 ms 后提交，连续讲话约每 3 秒提交一次。字幕沿用原录音的采样偏移。VAD 无法运行时回到固定 3 秒分段。
 
 ---
 

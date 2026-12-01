@@ -1,5 +1,7 @@
 package dev.workspace.qwen.asr;
 
+import ai.onnxruntime.OrtException;
+import android.content.res.AssetManager;
 import android.media.AudioAttributes;
 import android.media.AudioFormat;
 import android.media.AudioPlaybackCaptureConfiguration;
@@ -69,7 +71,8 @@ final class LiveCapture implements AutoCloseable {
             recorder.release();
             throw error;
         }
-        reader = new Thread(this::read, "Caption audio capture");
+        AssetManager assets = context.getAssets();
+        reader = new Thread(() -> read(assets), "Caption audio capture");
         recognizer = new Thread(this::recognize, "Caption recognition");
         translator = engine.hasTranslation() ? new Thread(this::translate, "Caption translation") : null;
         reader.start();
@@ -77,25 +80,20 @@ final class LiveCapture implements AutoCloseable {
         if (translator != null) translator.start();
     }
 
-    private void read() {
-        byte[] pcm = new byte[Pcm.RATE * 2 * 3];
-        int used = 0;
-        long start = 0;
+    private void read(AssetManager assets) {
         try {
-            while (recording) {
-                int count = recorder.read(pcm, used, Math.min(pcm.length - used, 4096), AudioRecord.READ_BLOCKING);
-                if (count < 0) {
-                    if (recording) listener.status("录音已中断，错误 " + count);
-                    break;
+            SileroVad vad = openVad(assets);
+            if (vad == null) {
+                readFixed(0, new byte[0], 0);
+            } else {
+                Clip fallback = null;
+                try (vad) {
+                    fallback = readSpeech(vad);
+                } catch (OrtException error) {
+                    RuntimeLog.add("WARN", "音频", "", engine.modelId(), "Silero VAD 释放失败");
                 }
-                used += count;
-                if (used < pcm.length) continue;
-                enqueue(new Clip(start, pcm));
-                start += pcm.length / 2;
-                pcm = new byte[pcm.length];
-                used = 0;
+                if (fallback != null && !closed) readFixed(fallback.start, fallback.pcm, fallback.pcm.length);
             }
-            if (!closed && used >= Pcm.RATE / 4) enqueue(new Clip(start, Arrays.copyOf(pcm, used & ~1)));
         } finally {
             synchronized (recorder) {
                 recorder.release();
@@ -105,8 +103,72 @@ final class LiveCapture implements AutoCloseable {
         }
     }
 
+    private SileroVad openVad(AssetManager assets) {
+        try (var stream = assets.open(SileroVad.ASSET)) {
+            return new SileroVad(stream.readAllBytes());
+        } catch (IOException | OrtException | RuntimeException | LinkageError error) {
+            reportVadFallback(error);
+            return null;
+        }
+    }
+
+    private Clip readSpeech(SileroVad vad) {
+        var segments = new LiveSpeechSegments((start, pcm) -> enqueue(new Clip(start, pcm)));
+        byte[] frame = new byte[SileroVad.FRAME_BYTES];
+        int used = 0;
+        while (recording) {
+            int count = readPcm(frame, used);
+            if (count < 0) break;
+            used += count;
+            if (used < frame.length) continue;
+            float probability;
+            try {
+                probability = vad.probability(frame);
+            } catch (OrtException | RuntimeException | LinkageError error) {
+                reportVadFallback(error);
+                return closed ? null : new Clip(segments.finishForFallback(), frame);
+            }
+            segments.accept(frame, probability);
+            used = 0;
+        }
+        if (!closed) segments.finish(frame, used);
+        return null;
+    }
+
+    private void readFixed(long start, byte[] prefix, int used) {
+        byte[] pcm = Arrays.copyOf(prefix, Pcm.RATE * 2 * 3);
+        while (recording) {
+            int count = readPcm(pcm, used);
+            if (count < 0) break;
+            used += count;
+            if (used < pcm.length) continue;
+            enqueueIfAudible(start, pcm);
+            start += pcm.length / 2;
+            pcm = new byte[pcm.length];
+            used = 0;
+        }
+        if (!closed && (used >= Pcm.RATE / 4 || (prefix.length > 0 && used >= 2))) {
+            enqueueIfAudible(start, Arrays.copyOf(pcm, used & ~1));
+        }
+    }
+
+    private int readPcm(byte[] buffer, int offset) {
+        int count = recorder.read(buffer, offset, Math.min(buffer.length - offset, 4096), AudioRecord.READ_BLOCKING);
+        if (count < 0 && recording) listener.status("录音已中断，错误 " + count);
+        return count;
+    }
+
+    private void reportVadFallback(Throwable error) {
+        RuntimeLog.add("WARN", "音频", "", engine.modelId(),
+                "Silero VAD 不可用，已切换到固定分段 · " + error.getClass().getSimpleName());
+    }
+
+    private void enqueueIfAudible(long start, byte[] pcm) {
+        if (!Pcm.silent(pcm)) enqueue(new Clip(start, pcm));
+    }
+
     private void enqueue(Clip clip) {
-        if (Pcm.silent(clip.pcm)) return;
+        if (closed) return;
         while (!clips.offer(clip)) {
             if (clips.poll() != null) {
                 dropped++;

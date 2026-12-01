@@ -604,7 +604,7 @@ private fun PerformancePresetCard(
     val activeLabel = performancePresetLabel(active)
 
     val presetDescription = when (selected) {
-        "foreground" -> "保护前台：CPU 线程上限 4、逻辑批上限 512、微批上限 256、启动优先级 nice +1、批量识别段间间隔 300 ms；适合分屏或与 Kikoeta 并行。"
+        "foreground" -> "保护前台：CPU 线程上限 4、逻辑批上限 512、微批上限 256、启动优先级 nice +1、批量识别段间间隔 300 ms；适合分屏或与其他应用并行。"
         "full_speed" -> "全速：沿用高级线程与逻辑批、微批上限 512、继承系统优先级、批量段间间隔 0 ms；追求最高吞吐。"
         else -> "均衡（默认）：沿用高级线程与逻辑批、微批上限 256、启动优先级 nice +1、批量段间间隔 0 ms；兼顾吞吐与内存占用。"
     }
@@ -743,7 +743,7 @@ private fun PerformancePresetCard(
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             Text(
-                text = "保存预设后，文件转写、Kikoeta、OpenAI 与 DashScope 的批量段间间隔从下一次推理起生效（实时听写不插入段间等待，等待期间可随时取消且不计入 RTF）。",
+                text = "保存预设后，文件转写、OpenAI 与 DashScope 的批量段间间隔从下一次推理起生效（实时听写不插入段间等待，等待期间可随时取消且不计入 RTF）。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -1141,7 +1141,7 @@ private fun AudioSettingsContent(
     SoftCard {
         CardTitleRow(
             title = "音频文件解码器",
-            subtitle = "文件转写与 Kikoeta 音轨统一重采样至 16 kHz PCM",
+            subtitle = "文件转写的音轨统一重采样至 16 kHz PCM",
             icon = AppIcons.GraphicEq,
             iconBg = qwen.iconAmberBg,
             iconFg = qwen.iconAmberFg,
@@ -1188,18 +1188,17 @@ private fun GatewaySettingsContent(
     var port by rememberSaveable { mutableStateOf(stored.port().toString()) }
     var bind by rememberSaveable { mutableStateOf(stored.bind()) }
     var ranges by rememberSaveable { mutableStateOf(stored.ranges()) }
-    var kikoeta by rememberSaveable { mutableStateOf(stored.kikoeta()) }
     var openai by rememberSaveable { mutableStateOf(stored.openai()) }
     var dash by rememberSaveable { mutableStateOf(stored.dashscope()) }
     var alias by rememberSaveable { mutableStateOf(stored.alias()) }
     var allowPrivateAudio by rememberSaveable { mutableStateOf(state.allowPrivateAudio) }
-    var lanOrigins by rememberSaveable { mutableStateOf(state.kikoetaLanSource) }
+    var lanOrigins by rememberSaveable { mutableStateOf(state.audioOrigins) }
     var confirmOpen by remember { mutableStateOf(false) }
     val qwen = LocalQwenColors.current
 
     fun save() {
         if (!model.saveAudioFetchPolicy(allowPrivateAudio, lanOrigins)) return
-        val config = GatewayConfig(port.toIntOrNull() ?: 0, bind.trim(), mode, ranges, kikoeta, openai, dash, alias)
+        val config = GatewayConfig(port.toIntOrNull() ?: 0, bind.trim(), mode, ranges, openai, dash, alias)
         runCatching { config.policy() }.getOrElse {
             model.notify(it.message ?: "监听参数无效")
             return
@@ -1238,21 +1237,6 @@ private fun GatewaySettingsContent(
             iconBg = qwen.iconBlueBg,
             iconFg = qwen.iconBlueFg
         )
-        SettingSwitchRow("Kikoeta", "本地队列、缓存查询与 LRC 输出", kikoeta) { kikoeta = it }
-        if (kikoeta) {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(
-                    text = "Kikoeta 输出内容（即时生效）",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                PillTabSelector(
-                    selected = state.kikoetaOutput,
-                    options = listOf("source" to "仅原文", "bilingual" to "双语", "translation" to "仅译文"),
-                    onSelect = { model.saveKikoetaOutput(it) }
-                )
-            }
-        }
         SettingSwitchRow("OpenAI Audio", "/v1/models 与 /v1/audio/transcriptions", openai) { openai = it }
         SettingSwitchRow("百炼 DashScope 同步识别", "支持 Base64 与 HTTP(S) 音频链接", dash) { dash = it }
         if (dash) {
@@ -1262,7 +1246,7 @@ private fun GatewaySettingsContent(
 
     SoftCard {
         CardTitleRow(
-            title = "音频下载与来源策略",
+            title = "DashScope 音频下载与来源策略",
             subtitle = "自动支持公网、VPN Fake-IP (198.18.0.0/15)、系统代理与自定义端口",
             icon = AppIcons.ShieldCheck,
             iconBg = qwen.statusSuccessSoft,
@@ -1271,7 +1255,7 @@ private fun GatewaySettingsContent(
         )
         SettingSwitchRow(
             title = "允许局域网与内网音频来源",
-            subtitle = "兼容自建 Kikoeru / NAS（192.168.x.x / 10.x.x.x / 172.16.x.x / Tailscale 100.64.x.x），本机回环与链路本地地址始终拦截",
+            subtitle = "兼容自建服务和 NAS（192.168.x.x / 10.x.x.x / 172.16.x.x / Tailscale 100.64.x.x），本机回环与链路本地地址始终拦截",
             checked = allowPrivateAudio,
             onCheckedChange = { allowPrivateAudio = it }
         )
